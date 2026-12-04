@@ -1,0 +1,143 @@
+name: Build Linux (deb, rpm, tar.xz), Windows & macOS
+
+on:
+  workflow_dispatch: # Manual "Run workflow" button in GitHub Actions
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Install Linux build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev rpm ruby ruby-dev build-essential
+          sudo gem install --no-document fpm
+
+      - name: Build Flutter Linux release
+        run: |
+          flutter pub get
+          flutter build linux --release
+
+      - name: Create portable .tar.xz archive
+        run: |
+          tar -cvJf adb-transfer-manager-linux.tar.xz -C build/linux/x64/release/bundle .
+
+      - name: Stage Linux application files, icon, and desktop entry
+        run: |
+          mkdir -p pkg-root/opt/adb-transfer-manager
+          mkdir -p pkg-root/usr/bin
+          mkdir -p pkg-root/usr/share/applications
+          mkdir -p pkg-root/usr/share/icons/hicolor/scalable/apps
+
+          cp -r build/linux/x64/release/bundle/* pkg-root/opt/adb-transfer-manager/
+          ln -s /opt/adb-transfer-manager/adb pkg-root/usr/bin/adb-transfer-manager
+
+          cat << 'EOF' > pkg-root/usr/share/icons/hicolor/scalable/apps/adb-transfer-manager.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+            <rect width="128" height="128" rx="26" fill="#0F172A"/>
+            <path d="M 32 76 Q 64 26 96 76" fill="none" stroke="#38BDF8" stroke-width="6" stroke-linecap="round"/>
+            <line x1="48" y1="56" x2="48" y2="76" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+            <line x1="64" y1="51" x2="64" y2="76" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+            <line x1="80" y1="56" x2="80" y2="76" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+            <rect x="18" y="76" width="28" height="22" rx="4" fill="#3B82F6"/>
+            <line x1="25" y1="103" x2="39" y2="103" stroke="#93C5FD" stroke-width="4" stroke-linecap="round"/>
+            <rect x="82" y="72" width="28" height="32" rx="6" fill="#3DDC84"/>
+            <circle cx="91" cy="82" r="2" fill="#0F172A"/>
+            <circle cx="101" cy="82" r="2" fill="#0F172A"/>
+            <line x1="89" y1="72" x2="85" y2="65" stroke="#3DDC84" stroke-width="3" stroke-linecap="round"/>
+            <line x1="103" y1="72" x2="107" y2="65" stroke="#3DDC84" stroke-width="3" stroke-linecap="round"/>
+          </svg>
+          EOF
+
+          cat << 'EOF' > pkg-root/usr/share/applications/adb-transfer-manager.desktop
+          [Desktop Entry]
+          Name=ADB Transfer Manager
+          Comment=Transfer files between PC and Android over ADB
+          Exec=/opt/adb-transfer-manager/adb
+          Icon=adb-transfer-manager
+          Terminal=false
+          Type=Application
+          Categories=Utility;FileManager;
+          StartupWMClass=adb
+          EOF
+
+      - name: Build .deb and .rpm packages using fpm
+        run: |
+          cat << 'EOF' > postinstall.sh
+          #!/bin/sh
+          gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
+          update-desktop-database /usr/share/applications 2>/dev/null || true
+          EOF
+          chmod +x postinstall.sh
+
+          fpm -s dir -t deb \
+            -n adb-transfer-manager \
+            -v 1.0.0 \
+            -a amd64 \
+            -d adb \
+            -d libgtk-3-0 \
+            -d libblkid1 \
+            -d liblzma5 \
+            --after-install postinstall.sh \
+            --description "Dual-pane PC to Android file manager over ADB" \
+            -p adb-transfer-manager_1.0.0_amd64.deb \
+            -C pkg-root .
+
+          fpm -s dir -t rpm \
+            -n adb-transfer-manager \
+            -v 1.0.0 \
+            -a x86_64 \
+            -d android-tools \
+            -d gtk3 \
+            --after-install postinstall.sh \
+            --description "Dual-pane PC to Android file manager over ADB" \
+            -p adb-transfer-manager-1.0.0-1.x86_64.rpm \
+            -C pkg-root .
+
+      - name: Upload Linux artifacts (.deb, .rpm, .tar.xz)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Linux-Packages
+          path: |
+            adb-transfer-manager_1.0.0_amd64.deb
+            adb-transfer-manager-1.0.0-1.x86_64.rpm
+            adb-transfer-manager-linux.tar.xz
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - shell: pwsh
+        run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath adb-transfer-manager-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Release
+          path: adb-transfer-manager-windows.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - run: zip -r adb-transfer-manager-macos.zip build/macos/Build/Products/Release/*.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macOS-Release
+          path: adb-transfer-manager-macos.zip
